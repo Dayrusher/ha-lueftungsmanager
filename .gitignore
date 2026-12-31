@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.storage/
+*.zip
+*.wav
+.env
+secrets.yaml

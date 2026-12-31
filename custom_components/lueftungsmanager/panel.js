@@ -1,0 +1,202 @@
+const esc = s => String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const temp = v => v == null ? '—' : v.toFixed(1).replace('.',',')+' °C'
+const btn = (op,title,id='') => `<button data-op="${op}" data-id="${esc(id)}">${esc(title)}</button>`
+const check = (k,title,on) => `<label><input type="checkbox" name="${k}" ${on?'checked':''}> ${esc(title)}</label>`
+const clock = t => t>0 ? `<strong data-end="${t}"></strong>` : ''
+const icon = name => `<ha-icon icon="mdi:${name}"></ha-icon>`
+class LMPanel extends HTMLElement {
+ constructor(){
+  super()
+  this.attachShadow({mode:'open'})
+  this.shadowRoot.addEventListener('click',e=>{if(e.target.closest('[data-op]'))this.handle(e.target.closest('[data-op]').dataset)})
+ }
+ connectedCallback(){this.timer=setInterval(()=>this.tick(),1000);this.draw()}
+ disconnectedCallback(){clearInterval(this.timer)}
+ set hass(h){
+  this.h=h
+  const d=h.states['sensor.lueftungsmanager']?.attributes
+  if(d!==this.d){this.d=d;if(!this.editing)this.draw()}
+ }
+ tick(){
+  for(const el of this.shadowRoot.querySelectorAll('[data-end]')){
+   let n=Math.max(0,Math.ceil(+el.dataset.end-Date.now()/1000))
+   if(el.nextElementSibling?.tagName==="PROGRESS")el.nextElementSibling.value=n
+   el.textContent=[...(n>=3600?[Math.floor(n/3600)]:[]),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')
+  }
+ }
+ async handle({op,id}){
+  let data={}
+  if(op==='menu'){this.dispatchEvent(new CustomEvent('hass-toggle-menu',{bubbles:true,composed:true}));return}
+  if(['home','rooms','config','edit'].includes(op)){
+   this.scrollTop=0;this.page=op;this.id=id;this.editing=['config','edit'].includes(op);this.draw();return
+  }
+  if(op==='save'){
+   const f=this.shadowRoot.querySelector('form')
+   if(!f.reportValidity())return
+   const x=new FormData(f)
+   if(this.page==='config'){
+    op='settings'
+    for(const [k,v] of Object.entries(this.d.cfg))data[k]=typeof v==='boolean'?x.has(k):typeof v==='number'?Number(x.get(k)):x.get(k)
+    if(this.d.cfg.observe&&!data.observe&&!confirm('Testausgabe auf dem echten Wandtablet einschalten?'))return
+   }else{
+    op='room';id=this.id
+    data={name:x.get('name').trim(),temp:x.get('temp'),humidity:x.get('humidity'),enabled:x.has('enabled'),contacts:{},doors:x.getAll('contact').filter(k=>x.get('symbol_'+k)==='door')}
+    for(const k of x.getAll('contact'))data.contacts[k]=x.has('sleep_'+k)
+    if(!Object.keys(data.contacts).length){alert('Mindestens einen Kontakt auswählen.');return}
+   }
+  }
+  if(['delete','reset'].includes(op)&&!confirm(op==='delete'?'Raum und Schlafzuordnungen entfernen?':'Vorgang zurücksetzen und neu bewerten?'))return
+  try{
+   await this.h.callService('lueftungsmanager','bedienen',{op,id,data})
+   if(this.editing){this.scrollTop=0;this.page=op==='room'?'rooms':'home';this.editing=false}
+   this.draw()
+  }catch(e){alert(e.message||String(e))}
+ }
+ name(k){return this.h.states[k]?.attributes.friendly_name||k}
+ area(id){
+  const e=this.h.entities?.[id],dev=this.h.devices?.[e?.device_id]
+  return e?.area_id||dev?.area_id
+ }
+ picker(k,title,selected){
+  const multi=k==='contact'
+  const box=this.shadowRoot.querySelector('#'+k)
+  const doors=new Set(this.d.rooms[this.id]?.doors||[])
+  const symbol=i=>`<label class="symbol">Symbol <select name="symbol_${esc(i)}"><option value="window" ${doors.has(i)?'':'selected'}>Fenster</option><option value="door" ${doors.has(i)?'selected':''}>Tür</option></select></label>`
+  const chosen=new Map(multi?Object.entries(selected):selected?[[selected,true]]:[])
+  const none=k==='temp'?'Ohne Thermometer – nur Stoßlüften':'Ohne Luftfeuchtigkeitssensor'
+  box.innerHTML=`<h3>${title}</h3><div class="chosen"></div><details><summary>${multi?'Kontakt hinzufügen':'Sensor auswählen oder wechseln'}</summary>
+  <input type="search" aria-label="${title} suchen" placeholder="Name, Gerät oder Entitäts-ID">
+  <label><input type="checkbox">Weitere ${multi?'binäre Sensoren':'Sensoren'} anzeigen</label><div class="results"></div></details>`
+  const [query,all]=box.querySelectorAll('details input')
+  const results=box.querySelector('.results'),current=box.querySelector('.chosen')
+  const info=i=>{
+   const e=this.h.entities?.[i],d=this.h.devices?.[e?.device_id],a=this.h.states[i]
+   const device=d?.name_by_user||d?.name||''
+   const value=!a||['unknown','unavailable'].includes(a.state)?'nicht verfügbar':multi?(a.state==='on'?'offen':'geschlossen'):a.state+' '+(a.attributes.unit_of_measurement||'')
+   return `<span><b>${esc(this.name(i))} · ${esc(value)}</b><small>${esc([this.h.areas?.[this.area(i)]?.name,device,i].filter(Boolean).join(' · '))}</small></span>`
+  }
+  const render=()=>{
+   current.innerHTML=[...chosen].map(([i,on])=>`<div class="item"><input type="hidden" name="${k}" value="${esc(i)}">${info(i)}${k!=='outside'?`<button type="button" data-remove="${esc(i)}">Entfernen</button>`:''}${multi?symbol(i)+check('sleep_'+i,'Schlafprüfung',on):''}</div>`).join('')||(!multi?`<input type="hidden" name="${k}" value=""><p>${none}</p>`:'<p>Noch kein Kontakt zugeordnet</p>')
+   search()
+  }
+  const search=()=>{
+   const norm=x=>String(x||'').toLowerCase().replaceAll('ß','ss').replaceAll('ü','ue').replaceAll('ä','ae').replaceAll('ö','oe')
+   const tokens=norm(query.value).split(/\s+/)
+   const area=this.area(this.shadowRoot.querySelector('[name=contact]')?.value)||Object.keys(this.h.areas||{}).find(a=>norm(this.h.areas[a].name)===norm(this.shadowRoot.querySelector('[name=name]')?.value))
+   const hits=[]
+   for(const [i,s] of Object.entries(this.h.states)){
+    if(!i.startsWith(multi?'binary_sensor.':'sensor.')||chosen.has(i)||i==='sensor.lueftungsmanager')continue
+    const a=s.attributes,dc=a.device_class
+    const ok=multi?['window','door','opening','garage_door'].includes(dc):k==='humidity'?dc==='humidity'||(a.unit_of_measurement==='%'&&/humidity|feucht/i.test(i+this.name(i))):dc==='temperature'||['°C','°F'].includes(a.unit_of_measurement)
+    if(!ok&&!all.checked)continue
+    const d=this.h.devices?.[this.h.entities?.[i]?.device_id],ar=this.area(i)
+    const hay=norm([i,this.name(i),d?.name,d?.name_by_user,this.h.areas?.[ar]?.name].join(' '))
+    if(tokens.every(x=>hay.includes(x)))hits.push([i,(ok?2:0)+(area&&ar===area?1:0)])
+   }
+   hits.sort((a,b)=>b[1]-a[1]||this.name(a[0]).localeCompare(this.name(b[0]),'de'))
+   results.innerHTML=hits.map(([i])=>`<button type="button" data-add="${esc(i)}">${info(i)}＋</button>`).join('')||'<p>Keine passenden Treffer</p>'
+  }
+  query.oninput=all.onchange=search
+  box.querySelector('details').ontoggle=search
+  current.onchange=e=>{
+   const field=e.target
+   if(field.name.startsWith('symbol_')){
+    const key=field.name.slice(7)
+    if(field.value==='door')doors.add(key);else doors.delete(key)
+   }else if(field.name.startsWith('sleep_'))chosen.set(field.name.slice(6),field.checked)
+  }
+  current.onclick=e=>{const i=e.target.dataset.remove;if(i){chosen.delete(i);render()}}
+  results.onclick=e=>{
+   const i=e.target.closest('[data-add]')?.dataset.add
+   if(!i)return
+   if(!multi){chosen.clear();box.querySelector('details').open=false}
+   chosen.set(i,true);query.value='';render()
+  }
+  render()
+ }
+ settings(c){
+  const field=(k,name,u,hint,min,max)=>`<label>${name} <small>${u} · ${hint}</small><input type="number" step="${['low','high'].includes(k)?'0.1':'1'}" min="${min}" max="${max}" name="${k}" value="${c[k]}" required></label>`
+  return `<form class="grid">
+  <section><h2>Allgemein</h2>${check('active','Automatik aktiv',c.active)}<small>Die Schlafprüfung bleibt unabhängig aktiv.</small><div id="outside"></div></section>
+  <section><h2>Temperaturgrenzen</h2>${field('low','Mindestaußentemperatur für Dauerlüften','°C','Darunter läuft ein Timer.',-40,50)}${field('high','Obere Komforttemperatur','°C','Darüber nur unbegrenzt lüften, wenn es draußen kühler ist als im Raum.',-40,50)}</section>
+  <section><h2>Zeiteinstellungen</h2>${field('minutes','Stoßlüftungsdauer','Minuten','Zeit bis zur ersten Warnung.',1,180)}${field('extra','Lüftungsverlängerung','Minuten','Zusatzzeit je Verlängerung.',1,180)}${field('hours','Wohnungsweite Pausendauer','Stunden','Gilt ab der nächsten Pause.',1,168)}</section>
+  <section><h2>Akustische Warnung</h2>${check('sound','Warnton abspielen',c.sound)}${check('speech','Sprachausgabe aktivieren',c.speech)}
+  <label>Ansagetext<textarea name="message" rows="3" required maxlength="300">${esc(c.message)}</textarea></label><small>Der konfigurierte Sprachdienst erhält den Ansagetext. Bei aktivem Warnton folgt die Ansage nach zwei Sekunden.</small>
+  ${field('repeat','Warnwiederholungsintervall','Sekunden','Wartezeit nach jeder Ausgabe.',5,3600)}</section>
+  <section><h2>Tablet und Benachrichtigungen</h2>${check('popup','Gemeinsames Tablet-Popup',c.popup)}${check('observe','Beobachtungsmodus',c.observe)}<small>Im Beobachtungsmodus laufen die Timer ohne Ton, Sprache und Popup.</small></section>
+  <section><h2>Ausgabeziele</h2><small>Optional. IDs ohne Zugangsdaten eintragen. Bei einem Wechsel zuerst Beobachtungsmodus speichern.</small>
+  ${Object.entries({browser:"Browser Mod · Browser-ID",player:"Media Player · Entitäts-ID",chime:"Warnton · Medien-URL",tts:"Sprachdienst · tts.*",screen:"Bildschirm · switch.*",foreground:"Vordergrund · button.*",volume_helper:"Lautstärke in % · input_number.*",priority:"Vorrang · todo.*",inhibit:"Bei aktivem Zustand stumm · IDs mit Komma trennen"}).map(([k,label])=>`<label>${label}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}</section>
+  <section><h2>Erweiterte Einstellungen</h2>${field('stable','Temperaturstabilisierung','Sekunden','So lange muss eine Änderung bestehen, bevor die Lüftungsart wechselt.',0,3600)}${field('age','Maximales Messwertalter','Minuten','Ältere Temperaturwerte erlauben nur Stoßlüften.',1,1440)}</section></form>`
+ }
+ card(i,r,manage,c){
+  const manual=i==='manual'
+  const color=({'Geschlossen':'#258452','Dauerlüften':'#008581','Stoßlüften':'#2275ca','Warnung':'#cf3434','Quittiert':'#8654bc','Pausiert':'#bb6700','Kontakt unklar':'#bb6700'})[r.status]||'#7c8893'
+  const symbol=manual?'timer-outline':/bad/i.test(r.name)?'shower':/kinder/i.test(r.name)?'teddy-bear':/wohn/i.test(r.name)?'sofa-outline':/schlaf/i.test(r.name)?'bed-outline':/küche/i.test(r.name)?'stove':'home-outline'
+  const error=!manual&&[!r.temp?'Ohne Thermometer · nur Stoßlüften':r.inside==null?'Temperatur fehlt oder ist veraltet':'',r.humidity&&r.moisture==null?'Luftfeuchte nicht verfügbar':''].filter(Boolean).join(' · ')
+  return `<section style="--state:${color}"><div class="line"><h2>${icon(symbol)} ${esc(r.name)}</h2><span class="pill">${r.status==='Warnung'?'Zeit abgelaufen':r.status}</span></div>
+  ${manual?'':`<div class="values">${icon('thermometer')} ${temp(r.inside)} ${r.humidity?icon('water-percent')+' '+(r.moisture==null?'—':Math.round(r.moisture)+' %'):''}</div>`}
+  ${r.status==='Stoßlüften'?clock(r.end)+`<progress max="${Math.max(1,r.end-r.start)}"></progress>`:''}
+  ${Object.entries(r.values||{}).map(([k,v])=>`<p>${icon(!['on','off'].includes(v)?'alert-outline':r.doors?.includes(k)?(v==='on'?'door-open':'door-closed'):(v==='on'?'window-open-variant':'window-closed-variant'))} ${esc(this.name(k))} · ${v==='on'?'offen':v==='off'?'geschlossen':'nicht erreichbar'}${manage&&r.contacts[k]?' · Schlafprüfung':''}</p>`).join('')}
+  ${error?`<p class="error">${icon('alert-circle-outline')} ${error}</p>`:''}
+  ${manage?btn('edit','Bearbeiten',i)+btn('reset','Zurücksetzen',i)+btn('delete','Entfernen',i):(r.status==='Warnung'?btn('extend','＋ '+c.extra+' Min.',i):'')+(manual||r.since&&r.status!=='Quittiert'?btn('ack',manual?'Beenden':'Quittieren',i):'')}</section>`
+ }
+ draw(){
+  if(!this.d)return
+  const {cfg:c,rooms,outside,pause,tablet_error}=this.d
+  const admin=this.h.user.is_admin,manage=this.page==='rooms'
+  const list=Object.entries(rooms).filter(([i])=>!manage||i!=='manual').sort((a,b)=>Number(b[1].status==='Warnung')-Number(a[1].status==='Warnung'))
+  const count=list.flatMap(([,r])=>Object.values(r.values||{})).filter(x=>x==='on').length
+  const doorCount=list.reduce((n,[,x])=>n+(x.doors||[]).filter(k=>x.values[k]==='on').length,0)
+  const alarms=list.filter(([,r])=>r.status==='Warnung').length
+  const r=rooms[this.id]||{enabled:true,contacts:{}}
+  let body=''
+  if(this.page==='edit'){
+   body=`<form><section><h2>${this.id?'Raum bearbeiten':'Raum hinzufügen'}</h2><label>Name<input name="name" required maxlength="60" value="${esc(r.name)}"></label>${check('enabled','Überwachung aktiv',r.enabled)}</section>
+   <section><div id="contact"></div><small>Die Schlafprüfung gilt je Kontakt, auch bei deaktivierter Überwachung.</small></section>
+   <div class="grid"><section id="temp"></section><section id="humidity"></section></div></form>`
+  }else if(this.page==='config')body=this.settings(c)
+  else body=`${manage?btn('edit','＋ Raum hinzufügen'):`<section class="summary"><div class="line"><div class="values">${icon('weather-partly-cloudy')} ${temp(outside)} außen</div><b>Automatik ${c.active?'aktiv':'aus'}</b></div>
+  <p>${icon('window-open-variant')} ${count-doorCount} Fenster offen${doorCount?' · '+doorCount+(doorCount===1?' Tür offen':' Türen offen'):''}　 ${icon('bell-outline')} ${alarms} ${alarms===1?'Warnung':'Warnungen'}</p>
+  ${outside==null?'<p class="error">Außentemperatur fehlt oder ist veraltet · nur Stoßlüften</p>':''}
+  ${pause?'Pause für alle Räume '+clock(pause)+btn('resume','Pause beenden'):btn('pause',c.hours+' Std. pausieren')+btn('manual','10 Min. lüften')}</section>`}
+  <div class="grid">${list.map(([i,x])=>this.card(i,x,manage,c)).join('')}</div>`
+  this.shadowRoot.innerHTML=`<style>
+  :host{display:block;height:100%;overflow:auto;background:var(--primary-background-color);color:var(--primary-text-color);font:16px/1.45 var(--primary-font-family,system-ui);--accent:var(--primary-color,#008abc);--edge:var(--divider-color,#8885)}
+  main{max-width:1080px;margin:auto;padding:0 clamp(10px,2vw,24px) 32px}
+  nav,footer,.line{display:flex;align-items:center;flex-wrap:wrap;gap:6px;justify-content:space-between}
+  nav,footer{position:sticky;top:0;background:var(--primary-background-color);padding:10px 0;z-index:2;justify-content:flex-start}
+  footer{top:auto;bottom:0}
+  button,input,textarea,summary{font:inherit;border:1px solid var(--edge);border-radius:13px;padding:11px;background:var(--card-background-color);color:inherit;max-width:100%;box-sizing:border-box}
+  button,summary{cursor:pointer;margin:3px 2px;min-height:46px;font-weight:550;font-size:15px}
+  button:hover,summary:hover,.summary,.chosen .item{background:color-mix(in srgb,var(--accent) 8%,var(--card-background-color))}
+  button[data-op=save],button[data-op=extend],button[data-op=resume]{background:var(--accent);color:var(--text-primary-color,white)}
+  button[data-op=delete]{color:var(--error-color,#ce4545)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:14px;align-items:start}
+  section{min-width:0;padding:clamp(14px,2vw,22px);background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,20px);border:1px solid var(--edge);overflow-wrap:anywhere}
+  .summary,form>section{margin-bottom:14px}
+  h2,h3{font-size:20px;margin:6px 0 12px}h3{font-size:17px}
+  .pill{border-radius:20px;background:color-mix(in srgb,var(--state) 16%,transparent);padding:6px 12px;font-weight:600;font-size:14px}
+  .pill:before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--state);margin-right:7px}
+  .values,strong{display:block;font-size:25px;font-weight:550;letter-spacing:-.4px;margin:8px 0}
+  strong{font-size:36px;font-variant-numeric:tabular-nums}progress{width:100%;accent-color:var(--state)}
+  ha-icon{color:var(--state,var(--accent));vertical-align:middle}.error ha-icon{color:var(--warning-color,orange)}
+  label{display:block;margin:14px 0;font-weight:500;cursor:pointer}small,textarea,input:not([type=checkbox]){display:block;width:100%;margin-top:5px}
+  input[type=checkbox]{width:22px;height:22px;vertical-align:middle;accent-color:var(--accent)}
+  small{color:var(--secondary-text-color);font-size:14px;font-weight:400;overflow-wrap:anywhere}
+  .item{padding:12px;border-radius:14px;margin:6px 0}.item label{display:inline-block;margin:4px}
+  .symbol select{font:inherit;padding:10px 14px;min-height:44px;background:var(--card-background-color);color:inherit;border:1px solid var(--edge);border-radius:12px;margin:0 10px 0 6px}
+  .results{max-height:300px;overflow:auto}.results button{display:flex;justify-content:space-between;text-align:left;width:98%;overflow-wrap:anywhere}
+  @media(max-width:560px){nav button{font-size:13px;padding:8px;margin:0}nav{gap:4px}h2{font-size:18px}.values{font-size:21px}}
+  </style><main><nav>${btn('menu','☰')}${btn('home','Übersicht')}${admin?btn('rooms','Räume')+btn('config','Einstellungen'):''}</nav>
+  ${c.observe?'<p>Beobachtungsmodus · keine Tablet-Ausgabe</p>':''}${esc(tablet_error)}${body}${this.editing?'<footer>'+btn('save','Speichern')+btn('home','Abbrechen')+'</footer>':''}</main>`
+  const f=this.shadowRoot.querySelector('form')
+  if(f)f.onsubmit=e=>e.preventDefault()
+  if(this.page==='edit'){
+   this.picker('contact','Fensterkontakte',r.contacts)
+   this.picker('temp','Raumtemperatur',r.temp)
+   this.picker('humidity','Luftfeuchtigkeit · nur Anzeige',r.humidity)
+  }else if(this.page==='config')this.picker('outside','Außentemperatur',c.outside)
+  this.tick()
+ }
+}
+if(!customElements.get('lm-panel'))customElements.define('lm-panel',LMPanel)

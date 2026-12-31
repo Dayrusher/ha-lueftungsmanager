@@ -1,0 +1,19 @@
+{
+  "domain": "lueftungsmanager",
+  "name": "Lüftungsmanager",
+  "codeowners": [
+    "@Dayrusher"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "panel_custom",
+    "http",
+    "frontend"
+  ],
+  "documentation": "https://github.com/Dayrusher/ha-lueftungsmanager",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Dayrusher/ha-lueftungsmanager/issues",
+  "requirements": [],
+  "version": "0.3.0"
+}
