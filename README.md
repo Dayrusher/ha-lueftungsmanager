@@ -4,6 +4,8 @@
 
 Beim Öffnen eines Fensters entscheidet der Lüftungsmanager je Raum, ob eine Erinnerung sinnvoll ist. Ein Seitenleisten-Panel zeigt offene Türen und Fenster, Restzeiten und Warnungen. Die Auswertung läuft in Home Assistant. Sie steuert weder Fenster noch Heizungen.
 
+Unter **Räume → Räume sortieren** die Reihenfolge mit den Pfeilen ändern und speichern. Sie gilt für alle Geräte. Warnungen stehen in der Übersicht weiter vorne. Raum- und Einstellungskarten sind pro Reihe gleich hoch.
+
 ## Installation
 
 1. Sichere Home Assistant. Bei einer älteren, individuell angepassten Installation zuerst die Hinweise zur Umstellung unten lesen.

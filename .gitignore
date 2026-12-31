@@ -5,3 +5,4 @@ __pycache__/
 *.wav
 .env
 secrets.yaml
+legacy_targets.json

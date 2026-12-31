@@ -18,6 +18,7 @@ bedienen:
             - room
             - delete
             - settings
+            - order
     id:
       name: Room ID
       description: Room key from the rooms attribute of sensor.lueftungsmanager, or manual.

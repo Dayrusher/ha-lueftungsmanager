@@ -30,7 +30,22 @@ class LMPanel extends HTMLElement {
   if(['home','rooms','config','edit'].includes(op)){
    this.scrollTop=0;this.page=op;this.id=id;this.editing=['config','edit'].includes(op);this.draw();return
   }
-  if(op==='save'){
+  if(op==='sort'){
+   this.page='sort';this.editing=true;this.order=this.d.order.slice();this.draw();return
+  }
+  if(op==='up'||op==='down'){
+   const a=this.order.indexOf(id),b=a+(op==='up'?-1:1)
+   if(a<0||b<0||b>=this.order.length)return
+   this.order.splice(b,0,this.order.splice(a,1)[0])
+   this.draw()
+   const row=this.shadowRoot.querySelectorAll('.sortrow')[b]
+   row.querySelector(`[data-op="${op}"]:enabled`)?.focus()
+   row.scrollIntoView({block:'nearest'})
+   return
+  }
+  if(op==='save'&&this.page==='sort'){
+   op='order';data={order:this.order}
+  }else if(op==='save'){
    const f=this.shadowRoot.querySelector('form')
    if(!f.reportValidity())return
    const x=new FormData(f)
@@ -48,7 +63,7 @@ class LMPanel extends HTMLElement {
   if(['delete','reset'].includes(op)&&!confirm(op==='delete'?'Raum und Schlafzuordnungen entfernen?':'Vorgang zurücksetzen und neu bewerten?'))return
   try{
    await this.h.callService('lueftungsmanager','bedienen',{op,id,data})
-   if(this.editing){this.scrollTop=0;this.page=op==='room'?'rooms':'home';this.editing=false}
+   if(this.editing){this.scrollTop=0;this.page=(op==='room'||op==='order')?'rooms':'home';this.editing=false}
    this.draw()
   }catch(e){alert(e.message||String(e))}
  }
@@ -138,28 +153,36 @@ class LMPanel extends HTMLElement {
   ${r.status==='Stoßlüften'?clock(r.end)+`<progress max="${Math.max(1,r.end-r.start)}"></progress>`:''}
   ${Object.entries(r.values||{}).map(([k,v])=>`<p>${icon(!['on','off'].includes(v)?'alert-outline':r.doors?.includes(k)?(v==='on'?'door-open':'door-closed'):(v==='on'?'window-open-variant':'window-closed-variant'))} ${esc(this.name(k))} · ${v==='on'?'offen':v==='off'?'geschlossen':'nicht erreichbar'}${manage&&r.contacts[k]?' · Schlafprüfung':''}</p>`).join('')}
   ${error?`<p class="error">${icon('alert-circle-outline')} ${error}</p>`:''}
-  ${manage?btn('edit','Bearbeiten',i)+btn('reset','Zurücksetzen',i)+btn('delete','Entfernen',i):(r.status==='Warnung'?btn('extend','＋ '+c.extra+' Min.',i):'')+(manual||r.since&&r.status!=='Quittiert'?btn('ack',manual?'Beenden':'Quittieren',i):'')}</section>`
+  <div class="actions">${manage?btn('edit','Bearbeiten',i)+btn('reset','Zurücksetzen',i)+btn('delete','Entfernen',i):(r.status==='Warnung'?btn('extend','＋ '+c.extra+' Min.',i):'')+(manual||r.since&&r.status!=='Quittiert'?btn('ack',manual?'Beenden':'Quittieren',i):'')}</div></section>`
  }
  draw(){
   if(!this.d)return
   const {cfg:c,rooms,outside,pause,tablet_error}=this.d
   const admin=this.h.user.is_admin,manage=this.page==='rooms'
-  const list=Object.entries(rooms).filter(([i])=>!manage||i!=='manual').sort((a,b)=>Number(b[1].status==='Warnung')-Number(a[1].status==='Warnung'))
+  const list=(this.d.order||Object.keys(rooms)).filter(i=>i!=='manual'&&rooms[i]).map(i=>[i,rooms[i]])
+  if(!manage&&rooms.manual)list.push(['manual',rooms.manual])
+  if(!manage)list.sort((a,b)=>Number(b[1].status==='Warnung')-Number(a[1].status==='Warnung'))
   const count=list.flatMap(([,r])=>Object.values(r.values||{})).filter(x=>x==='on').length
   const doorCount=list.reduce((n,[,x])=>n+(x.doors||[]).filter(k=>x.values[k]==='on').length,0)
   const alarms=list.filter(([,r])=>r.status==='Warnung').length
   const r=rooms[this.id]||{enabled:true,contacts:{}}
   let body=''
-  if(this.page==='edit'){
+  if(this.page==='sort'){
+   body=`<section><h2>Räume sortieren</h2>${this.order.map((key,n)=>{
+    const name=esc(rooms[key]?.name||'Raum entfernt')
+    const arrow=(op,label,glyph,disabled)=>`<button data-op="${op}" data-id="${esc(key)}" aria-label="${name} nach ${label}" ${disabled?'disabled':''}>${glyph}</button>`
+    return `<div class="sortrow"><span>${n+1}. ${name}</span>${arrow('up','oben','↑',!n)}${arrow('down','unten','↓',n===this.order.length-1)}</div>`
+   }).join('')}</section>`
+  }else if(this.page==='edit'){
    body=`<form><section><h2>${this.id?'Raum bearbeiten':'Raum hinzufügen'}</h2><label>Name<input name="name" required maxlength="60" value="${esc(r.name)}"></label>${check('enabled','Überwachung aktiv',r.enabled)}</section>
    <section><div id="contact"></div><small>Die Schlafprüfung gilt je Kontakt, auch bei deaktivierter Überwachung.</small></section>
    <div class="grid"><section id="temp"></section><section id="humidity"></section></div></form>`
   }else if(this.page==='config')body=this.settings(c)
-  else body=`${manage?btn('edit','＋ Raum hinzufügen'):`<section class="summary"><div class="line"><div class="values">${icon('weather-partly-cloudy')} ${temp(outside)} außen</div><b>Automatik ${c.active?'aktiv':'aus'}</b></div>
+  else body=`${manage?btn('edit','＋ Raum hinzufügen')+(list.length>1&&this.d.order?btn('sort','↕ Räume sortieren'):''):`<section class="summary"><div class="line"><div class="values">${icon('weather-partly-cloudy')} ${temp(outside)} außen</div><b>Automatik ${c.active?'aktiv':'aus'}</b></div>
   <p>${icon('window-open-variant')} ${count-doorCount} Fenster offen${doorCount?' · '+doorCount+(doorCount===1?' Tür offen':' Türen offen'):''}　 ${icon('bell-outline')} ${alarms} ${alarms===1?'Warnung':'Warnungen'}</p>
   ${outside==null?'<p class="error">Außentemperatur fehlt oder ist veraltet · nur Stoßlüften</p>':''}
   ${pause?'Pause für alle Räume '+clock(pause)+btn('resume','Pause beenden'):btn('pause',c.hours+' Std. pausieren')+btn('manual','10 Min. lüften')}</section>`}
-  <div class="grid">${list.map(([i,x])=>this.card(i,x,manage,c)).join('')}</div>`
+  <div class="grid cards">${list.map(([i,x])=>this.card(i,x,manage,c)).join('')}</div>`
   this.shadowRoot.innerHTML=`<style>
   :host{display:block;height:100%;overflow:auto;background:var(--primary-background-color);color:var(--primary-text-color);font:16px/1.45 var(--primary-font-family,system-ui);--accent:var(--primary-color,#008abc);--edge:var(--divider-color,#8885)}
   main{max-width:1080px;margin:auto;padding:0 clamp(10px,2vw,24px) 32px}
@@ -172,6 +195,15 @@ class LMPanel extends HTMLElement {
   button[data-op=save],button[data-op=extend],button[data-op=resume]{background:var(--accent);color:var(--text-primary-color,white)}
   button[data-op=delete]{color:var(--error-color,#ce4545)}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:14px;align-items:start}
+  .grid.cards,form.grid{align-items:stretch}
+  .cards>section{display:flex;flex-direction:column}
+  .cards p{margin:8px 0}
+  .actions{margin-top:auto}
+  .actions:empty{display:none}
+  .sortrow{display:flex;align-items:center;border-top:1px solid var(--edge);padding:5px 0}
+  .sortrow span{flex:1;min-width:0}
+  .sortrow button{min-width:46px;font-size:20px}
+  .sortrow button:disabled{opacity:.3;cursor:default}
   section{min-width:0;padding:clamp(14px,2vw,22px);background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,20px);border:1px solid var(--edge);overflow-wrap:anywhere}
   .summary,form>section{margin-bottom:14px}
   h2,h3{font-size:20px;margin:6px 0 12px}h3{font-size:17px}
@@ -188,7 +220,7 @@ class LMPanel extends HTMLElement {
   .results{max-height:300px;overflow:auto}.results button{display:flex;justify-content:space-between;text-align:left;width:98%;overflow-wrap:anywhere}
   @media(max-width:560px){nav button{font-size:13px;padding:8px;margin:0}nav{gap:4px}h2{font-size:18px}.values{font-size:21px}}
   </style><main><nav>${btn('menu','☰')}${btn('home','Übersicht')}${admin?btn('rooms','Räume')+btn('config','Einstellungen'):''}</nav>
-  ${c.observe?'<p>Beobachtungsmodus · keine Tablet-Ausgabe</p>':''}${esc(tablet_error)}${body}${this.editing?'<footer>'+btn('save','Speichern')+btn('home','Abbrechen')+'</footer>':''}</main>`
+  ${c.observe?'<p>Beobachtungsmodus · keine Tablet-Ausgabe</p>':''}${esc(tablet_error)}${body}${this.editing?'<footer>'+btn('save','Speichern')+btn(this.page==='sort'?'rooms':'home','Abbrechen')+'</footer>':''}</main>`
   const f=this.shadowRoot.querySelector('form')
   if(f)f.onsubmit=e=>e.preventDefault()
   if(this.page==='edit'){

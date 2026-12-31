@@ -1,3 +1,9 @@
+# 0.4.0
+
+Raumreihenfolge auf allen Geräten speichern und Karten je Reihe gleich hoch anzeigen. Ausgabeziele bleiben lokal konfigurierbar.
+
+Save room order across devices and align card heights per row. Output targets remain locally configurable.
+
 # 0.3.0
 
 **Deutsch** · Erste portable Fassung. Frei konfigurierbare Ausgabeziele, leere Raumliste bei der Ersteinrichtung, Symbolwahl je Kontakt, gemeinsame Tablet-Warnung, Raumtimer und optionale Feuchteanzeige.

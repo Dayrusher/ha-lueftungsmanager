@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
@@ -78,6 +79,22 @@ async def async_setup_entry(hass, entry):
     store = Store(hass, 1, DOMAIN + "." + entry.entry_id)
     db = await store.async_load() or dict(cfg=DEFAULT.copy(), rooms=deepcopy(ROOMS),
                                           states={}, pause=0, manual=0)
+    # Older installations may supply output targets once, before defaults are applied.
+    if "player" not in db["cfg"]:
+        source = Path(__file__).with_name("legacy_targets.json")
+        try:
+            raw = await hass.async_add_executor_job(source.read_text, "utf-8")
+        except FileNotFoundError:
+            db["cfg"]["observe"] = True
+        else:
+            targets = json.loads(raw)
+            allowed = {"player", "browser", "chime", "tts", "screen", "foreground",
+                       "volume_helper", "priority", "inhibit"}
+            if not isinstance(targets, dict) or not targets.keys() <= allowed:
+                raise HomeAssistantError("Invalid legacy output targets")
+            candidate = {**DEFAULT, **targets, **db["cfg"]}
+            validate("settings", candidate, {}, "")
+            db["cfg"] = candidate
     migrate(db)
     rooms, states = db["rooms"], db["states"]
     tab = Tablet(hass)
@@ -128,11 +145,14 @@ async def async_setup_entry(hass, entry):
                 start=db.get("manual_start",db["manual"]-600),
                 status="Pausiert" if db["pause"] else "Warnung" if now >= db["manual"] else "Stoßlüften")
         warnings = {i:r for i,r in rows.items() if r["status"] == "Warnung"}
+        order = [key for key in db.get("order", []) if key in rooms]
+        order.extend(key for key in rooms if key not in order)
+        db["order"] = order
         if saved != db:
             saved = deepcopy(db)
             store.async_delay_save(lambda: saved, 1)
         hass.states.async_set(ENTITY, str(len(warnings)), dict(friendly_name="Lüftungsmanager",
-            cfg=c.copy(), rooms=rows, outside=outside, pause=db["pause"],
+            cfg=c.copy(), rooms=rows, order=order, outside=outside, pause=db["pause"],
             sleep=sleep_contacts(rooms), sleep_names={k:r["name"] for r in rooms.values()
                 for k,selected in r["contacts"].items() if selected}, tablet_error=tab.error))
         tab.update(c, warnings, outside)
@@ -149,7 +169,7 @@ async def async_setup_entry(hass, entry):
         if op == "room" and "doors" not in data:
             data["doors"] = [k for k in rooms.get(i, {}).get("doors", []) if k in data.get("contacts", {})]
         now = time()
-        if op in ("settings", "room", "delete", "reset"):
+        if op in ("settings", "room", "delete", "reset", "order"):
             user = await hass.auth.async_get_user(call.context.user_id) if call.context.user_id else None
             if not user or not user.is_admin:
                 raise HomeAssistantError("Administrator erforderlich")
@@ -163,6 +183,13 @@ async def async_setup_entry(hass, entry):
                 for s in states.values():
                     s.pop("pending", None)
             db["cfg"] = deepcopy(data)
+        elif op == "order":
+            order = data.get("order")
+            if (not isinstance(order, list) or len(order) != len(rooms)
+                    or not all(isinstance(key, str) for key in order)
+                    or set(order) != set(rooms)):
+                raise HomeAssistantError("Raumliste geändert. Bitte erneut sortieren.")
+            db["order"] = order.copy()
         elif op == "room":
             if i and i not in rooms:
                 raise HomeAssistantError("Raum wurde entfernt")
@@ -195,9 +222,9 @@ async def async_setup_entry(hass, entry):
 
     await panel_custom.async_register_panel(hass, DOMAIN, "lm-panel",
         sidebar_title="Lüftungsmanager", sidebar_icon="mdi:weather-windy",
-        module_url="/lueftung-panel.js?v=031", require_admin=False)
+        module_url="/lueftung-panel.js?v=040", require_admin=False)
     hass.services.async_register(DOMAIN, "bedienen", command, schema=vol.Schema({
-        vol.Required("op"):vol.In(["room","settings","delete","reset","manual","pause","resume","ack","extend"]),
+        vol.Required("op"):vol.In(["room","settings","delete","reset","order","manual","pause","resume","ack","extend"]),
         vol.Optional("id"):str, vol.Optional("data"):dict}))
     entry.async_on_unload(hass.bus.async_listen("state_changed", changed))
     entry.async_on_unload(async_track_time_interval(hass, update, timedelta(seconds=1)))

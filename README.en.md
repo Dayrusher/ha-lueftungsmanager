@@ -4,6 +4,8 @@
 
 Opening a window or door starts a room-specific check. The German-language sidebar panel shows the remaining time, open contacts and warnings. Processing runs in Home Assistant. Heating and windows are never controlled.
 
+Use **Räume → Räume sortieren** to move rooms with the arrows and save the order across devices. Active warnings take priority in the overview. Room and settings cards share the same height within each row.
+
 ## Install
 
 1. Back up Home Assistant. For a customized installation read the migration notes below first.
