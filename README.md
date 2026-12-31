@@ -31,6 +31,10 @@ Unter **Räume → Raum hinzufügen** Namen eingeben, mindestens einen binären 
 
 ## Ausgabeziele und Datenschutz
 
+Unter **Einstellungen → Ausgabeziele** beliebig viele Tablets und Media Player getrennt hinzufügen. Pro Tablet sind Bildschirm und Vordergrund optional. Der Lautstärkehelfer gilt für alle Player mit lesbarer Lautstärke. Die vorherigen Werte werden einzeln wiederhergestellt. Unter **Erweiterte Einstellungen** lassen sich Vorrang und Stummschaltung festlegen.
+
+**Benachrichtigung testen** verwendet die aktuelle Auswahl ohne Speichern, auch im Beobachtungsmodus. Die Ausgabe kann laufende Wiedergaben unterbrechen. Aktive Warnungen und Vorrangregeln sperren den Test. Test-Popups schließen nach der Ausgabe automatisch. Für den Warnton eine Audiodatei im Medienbrowser auswählen oder eine erreichbare URL verwenden.
+
 - Das Panel funktioniert ohne Tablet. Für ein gemeinsames Popup Browser Mod installieren und die Browser-ID eintragen. Card Mod ergänzt die farbigen Schaltflächen.
 - Für den Warnton einen Media Player und eine von ihm erreichbare URL einer eigenen Audiodatei angeben. Optional einen Lautstärkehelfer in Prozent, einen Bildschirm-Schalter und eine Taste für den Vordergrund auswählen bzw. eintragen.
 - Für deutsche Ansagen eine kompatible TTS-Entität eintragen. Ein externer Dienst kann den Ansagetext erhalten. Bei beiden aktiven Ausgaben folgt die Ansage nach zwei Sekunden, die nächste Wiederholung nach weiteren 30 Sekunden. Beobachtungsmodus erst nach Prüfung der Ziele ausschalten.

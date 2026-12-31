@@ -8,13 +8,15 @@ from uuid import uuid4
 import voluptuous as vol
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.core import callback
+from homeassistant.core import SupportsResponse, callback
+from homeassistant.components import media_source
+from homeassistant.helpers import device_registry as dr
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from .engine import DEFAULT, ROOMS, action, edit, evaluate, sleep_contacts, temperature
-from .tablet import Tablet
+from .tablet import Outputs
 from .engine import migrate, humidity
 
 DOMAIN = "lueftungsmanager"
@@ -42,8 +44,21 @@ def validate(op, data, rooms, rid):
                     raise ValueError
             elif type(value) != type(default):
                 raise ValueError
-        for k, domain in (("player","media_player"),("tts","tts"),("screen","switch"),
-                          ("foreground","button"),("volume_helper","input_number"),("priority","todo")):
+        browsers = data["browser"].split(",") if data["browser"] else []
+        if len(set(browsers)) != len(browsers) or any(
+                not b.strip() or b != b.strip() or b.lower() in ("all", "this", "*")
+                for b in browsers):
+            raise ValueError
+        for key, domain in (("player","media_player"), ("screen","switch"), ("foreground","button")):
+            ids = data[key].split(",") if data[key] else []
+            if key != "player" and len(ids) > max(1, len(browsers)):
+                raise ValueError
+            if key == "player" and (len(ids) != len(set(ids)) or "" in ids):
+                raise ValueError
+            for item in ids:
+                if item and (cv.entity_id(item) != item or not item.startswith(domain + ".")):
+                    raise ValueError
+        for k, domain in (("tts","tts"),("volume_helper","input_number"),("priority","todo")):
             if data[k] and cv.entity_id(data[k]).split(".")[0] != domain:
                 raise ValueError
         for item in data["inhibit"].split(","):
@@ -97,7 +112,7 @@ async def async_setup_entry(hass, entry):
             db["cfg"] = candidate
     migrate(db)
     rooms, states = db["rooms"], db["states"]
-    tab = Tablet(hass)
+    tab = Outputs(hass)
     saved = None
     watched = set()
 
@@ -169,15 +184,20 @@ async def async_setup_entry(hass, entry):
         if op == "room" and "doors" not in data:
             data["doors"] = [k for k in rooms.get(i, {}).get("doors", []) if k in data.get("contacts", {})]
         now = time()
-        if op in ("settings", "room", "delete", "reset", "order"):
+        if op in ("settings", "room", "delete", "reset", "order", "test"):
             user = await hass.auth.async_get_user(call.context.user_id) if call.context.user_id else None
             if not user or not user.is_admin:
                 raise HomeAssistantError("Administrator erforderlich")
-        if op in ("settings", "room"):
+        if op in ("settings", "room", "test"):
             try:
-                validate(op, data, rooms, i)
+                validate("settings" if op == "test" else op, data, rooms, i)
             except (TypeError, KeyError, ValueError, vol.Invalid):
                 raise HomeAssistantError("Eingaben, Grenzen und doppelte Kontakte prüfen") from None
+        if op == "test":
+            error = await tab.preview(data)
+            if error:
+                raise HomeAssistantError(error)
+            return
         if op == "settings":
             if db["cfg"]["outside"] != data["outside"]:
                 for s in states.values():
@@ -220,12 +240,34 @@ async def async_setup_entry(hass, entry):
             action(states[i], op, now, db["cfg"])
         update()
 
+    async def browse(call):
+        uid = call.context.user_id
+        user = await hass.auth.async_get_user(uid) if uid else None
+        if not user or not user.is_admin:
+            raise HomeAssistantError("Administrator erforderlich")
+        if call.data.get("tablets"):
+            return {"devices": {browser: device.name_by_user or device.name or browser
+                    for device in dr.async_get(hass).devices.values()
+                    if not device.disabled_by
+                    for domain, browser in device.identifiers if domain == "browser_mod"}}
+        location = call.data.get("location")
+        if location and not location.startswith("media-source://"):
+            raise HomeAssistantError("Ungültige Medienquelle")
+        result = await media_source.async_browse_media(hass, location)
+        return {"children": [dict(title=x.title, media_content_id=x.media_content_id,
+                                 media_class=x.media_class, media_content_type=x.media_content_type,
+                                 can_expand=x.can_expand, can_play=x.can_play)
+                             for x in result.children or []]}
+
     await panel_custom.async_register_panel(hass, DOMAIN, "lm-panel",
         sidebar_title="Lüftungsmanager", sidebar_icon="mdi:weather-windy",
-        module_url="/lueftung-panel.js?v=040", require_admin=False)
+        module_url="/lueftung-panel.js?v=050", require_admin=False)
     hass.services.async_register(DOMAIN, "bedienen", command, schema=vol.Schema({
-        vol.Required("op"):vol.In(["room","settings","delete","reset","order","manual","pause","resume","ack","extend"]),
+        vol.Required("op"):vol.In(["room","settings","delete","reset","order","test","manual","pause","resume","ack","extend"]),
         vol.Optional("id"):str, vol.Optional("data"):dict}))
+    hass.services.async_register(DOMAIN, "browse", browse,
+        schema=vol.Schema({vol.Optional("location"): str, vol.Optional("tablets"): bool}),
+        supports_response=SupportsResponse.ONLY)
     entry.async_on_unload(hass.bus.async_listen("state_changed", changed))
     entry.async_on_unload(async_track_time_interval(hass, update, timedelta(seconds=1)))
     entry.runtime_data = (tab, store, db)
@@ -238,6 +280,7 @@ async def async_unload_entry(hass, entry):
     await tab.close()
     await store.async_save(db)
     hass.services.async_remove(DOMAIN, "bedienen")
+    hass.services.async_remove(DOMAIN, "browse")
     frontend.async_remove_panel(hass, DOMAIN)
     hass.states.async_remove(ENTITY)
     return True

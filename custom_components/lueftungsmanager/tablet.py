@@ -1,4 +1,4 @@
-"""Ein Ausgabekanal für alle Räume einschließlich manueller Erinnerung."""
+"""Independent popup and audio delivery for room reminders."""
 import asyncio
 from time import monotonic
 
@@ -101,23 +101,26 @@ class Tablet:
         c, warnings, outside = self.current
         now = monotonic()
         player_id = c.get("player", "")
-        target = dict(browser_id=[c.get("browser","")], tag="lm-wohnung")
+        target = dict(browser_id=[c.get("browser","")], tag="lm-test" if c.get("_test") else "lm-wohnung")
         active = bool(warnings) and not c["observe"] and not self.busy()
         if not active or not c["popup"]:
             if self.content is not None and await self.call("browser_mod.close_popup", **target):
                 self.content = None
         if not active or not (c["sound"] or c["speech"]):
             self.last = -1e9
-            if self.played and player_id and not self.busy():
+            if self.played and player_id and not self.busy() and not c.get("_test"):
                 await self.call("media_player.media_stop", entity_id=player_id)
             self.played = False
-            if self.volume is not None:
-                if player_id and not self.busy():
+            if self.volume is not None and (not self.busy() or c.get("_test")):
+                if player_id:
                     await self.call("media_player.volume_set", entity_id=player_id, volume_level=self.volume)
                 self.volume = None
         if not active:
+            if not self.content and not c.get("_test"):
+                self.error = ""
             return
-        body = cards(warnings, outside, c)
+        body = ("Test des Lüftungsmanagers" if c.get("_test")
+                else cards(warnings, outside, c))
         popup = c["browser"] and c["popup"] and (body != self.content or now-self.shown >= 60)
         sound = player_id and ((c["sound"] and c["chime"]) or (c["speech"] and c["tts"])) and now-self.last >= c["repeat"]
         if not popup and not sound:
@@ -128,21 +131,21 @@ class Tablet:
         if popup and not self.content and c["foreground"]:
             await self.call("button.press", entity_id=c["foreground"])
         if popup and not self.busy() and self.current == (c, warnings, outside):
-            if await self.call("browser_mod.popup", **target, title="Bitte Fenster schließen",
-                               dismissable=False, content=body):
+            if await self.call("browser_mod.popup", **target, title="Test" if c.get("_test") else "Bitte Fenster schließen",
+                               dismissable=bool(c.get("_test")), content=body):
                 self.content, self.shown = body, now
         if sound and not self.busy() and self.current == (c, warnings, outside):
             self.interrupt.clear()
             self.last = now
             player = self.hass.states.get(player_id)
             if c["volume_helper"] and self.volume is None and player:
-                self.volume = player.attributes.get("volume_level", 0.5)
+                self.volume = player.attributes.get("volume_level")
             level = self.hass.states.get(c["volume_helper"]) if c["volume_helper"] else None
             try:
                 volume = float(level.state) / 100 if level else .75
             except ValueError:
                 volume = .75
-            if level:
+            if level and self.volume is not None and level.state not in ("unknown", "unavailable"):
                 await self.call("media_player.volume_set", entity_id=player_id, volume_level=max(0,min(1,volume)))
             if c["sound"] and c["chime"] and not self.busy() and self.current == (c, warnings, outside):
                 self.played = True
@@ -170,3 +173,89 @@ class Tablet:
             await self.task
         self.current = (dict(self.current[0] if self.current else {}, observe=True), {}, None)
         await self.sync()
+
+
+def channels(cfg):
+    """Keep 0.4 single strings valid. Empty slots preserve optional tablet controls."""
+    screens = cfg["screen"].split(",")
+    buttons = cfg["foreground"].split(",")
+    for n, browser in enumerate(cfg["browser"].split(",")):
+        if browser and cfg["popup"]:
+            yield browser, dict(cfg, browser=browser, player="", sound=False, speech=False,
+                                screen=screens[n] if n < len(screens) else "",
+                                foreground=buttons[n] if n < len(buttons) else "")
+    if (cfg["speech"] and cfg["tts"]) or (cfg["sound"] and cfg["chime"]):
+        for player in cfg["player"].split(","):
+            if player:
+                yield player, dict(cfg, player=player, browser="", popup=False,
+                                   screen="", foreground="")
+
+
+class Outputs:
+    def __init__(self, hass):
+        self.hass = hass
+        self.workers = {}
+        self.testing = False
+        self.warning = False
+        self.cancel_test = asyncio.Event()
+
+    @property
+    def error(self):
+        return " · ".join(f"{key[1]}: {w.error}" for key, w in self.workers.items() if w.error)
+
+    def update(self, cfg, warnings, outside):
+        self.warning = bool(warnings) and not cfg["observe"]
+        if self.testing:
+            if self.warning:
+                self.cancel_test.set()
+                for worker in self.test_workers:
+                    worker.interrupt.set()
+            return
+        targets = {("audio" if c["player"] else "popup", key): c for key, c in channels(cfg)}
+        for key in list(self.workers):
+            if key not in targets:
+                old = self.workers[key]
+                old.update(dict(old.current[0], observe=True), {}, outside)
+                if old.task is None or old.task.done():
+                    del self.workers[key]
+        for key, config in targets.items():
+            if key not in self.workers:
+                self.workers[key] = Tablet(self.hass)
+            self.workers[key].update(config, warnings, outside)
+
+    async def preview(self, cfg):
+        if self.testing or self.warning or any(w.played or w.content or w.volume is not None
+                                               for w in self.workers.values()):
+            return "Eine Ausgabe ist bereits aktiv."
+        self.cancel_test.clear()
+        jobs = []
+        for key, config in channels(dict(cfg, observe=False, _test=True,
+                                         message="Dies ist ein Test des Lüftungsmanagers.")):
+            worker = Tablet(self.hass)
+            worker.current = (config, {"test": {}}, None)
+            if worker.busy():
+                return "Eine Vorrangregel verhindert den Test."
+            jobs.append((key, worker))
+        if not jobs:
+            return "Bitte mindestens ein passendes Ziel und eine Ausgabe aktivieren."
+        self.test_workers = [w for _, w in jobs]
+        self.testing = True
+        try:
+            await asyncio.gather(*(w.sync() for _, w in jobs))
+            try:
+                await asyncio.wait_for(self.cancel_test.wait(), 8)
+            except TimeoutError:
+                pass
+        finally:
+            try:
+                await asyncio.gather(*(w.close() for _, w in jobs))
+            finally:
+                self.testing = False
+                self.test_workers = []
+        return " · ".join(f"{key}: {w.error}" for key, w in jobs if w.error)
+
+    async def close(self):
+        self.cancel_test.set()
+        for worker in getattr(self, "test_workers", []):
+            worker.interrupt.set()
+        await asyncio.gather(*(w.close() for w in self.workers.values()))

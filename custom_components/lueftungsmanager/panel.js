@@ -51,8 +51,8 @@ class LMPanel extends HTMLElement {
    const x=new FormData(f)
    if(this.page==='config'){
     op='settings'
-    for(const [k,v] of Object.entries(this.d.cfg))data[k]=typeof v==='boolean'?x.has(k):typeof v==='number'?Number(x.get(k)):x.get(k)
-    if(this.d.cfg.observe&&!data.observe&&!confirm('Testausgabe auf dem echten Wandtablet einschalten?'))return
+    data=this.settingsData(f)
+    if(this.d.cfg.observe&&!data.observe&&!confirm('Automatische Benachrichtigungen an die ausgewählten Geräte einschalten?'))return
    }else{
     op='room';id=this.id
     data={name:x.get('name').trim(),temp:x.get('temp'),humidity:x.get('humidity'),enabled:x.has('enabled'),contacts:{},doors:x.getAll('contact').filter(k=>x.get('symbol_'+k)==='door')}
@@ -129,6 +129,115 @@ class LMPanel extends HTMLElement {
   }
   render()
  }
+ outputs(c){
+  const root=this.shadowRoot, form=root.querySelector('form')
+  const get=id=>root.querySelector('#'+id)
+  const browseOptions=async service_data=>(await this.h.callWS({
+   type:'call_service',domain:'lueftungsmanager',service:'browse',service_data,return_response:true
+  })).response
+  const browsers=new Map()
+  for(const dev of Object.values(this.h.devices||{})){
+   for(const [domain,id] of dev.identifiers||[]){
+    if(domain==='browser_mod'&&id)browsers.set(id,dev.name_by_user||dev.name||id)
+   }
+  }
+  const pretty=id=>browsers.get(id)||this.name(id)
+  const item=(id,title)=>`<button type="button" data-choice="${esc(id)}"><span>${esc(title)}<small>${esc(id)}</small></span> ＋</button>`
+  const choose=(box,title,domain,selected,add)=>{
+   box.innerHTML=`<details><summary>${title}</summary><input type="search" aria-label="${title}" placeholder="Name oder ID suchen"><div class="results"></div></details>`
+   const input=box.querySelector('input'), results=box.querySelector('.results')
+   const render=()=>{
+    const q=input.value.trim(), term=q.toLowerCase()
+    const ids=domain==='browser'?[...browsers.keys()]:Object.keys(this.h.states).filter(i=>!domain||i.startsWith(domain+'.'))
+    const hits=ids.filter(i=>!selected.includes(i)&&(i+' '+pretty(i)).toLowerCase().includes(term)).sort((a,b)=>pretty(a).localeCompare(pretty(b),'de'))
+    results.innerHTML=hits.slice(0,40).map(i=>item(i,pretty(i))).join('')
+    if(domain==='browser'&&q&&!/[,\s]/.test(q)&&!ids.includes(q)&&!selected.includes(q)&&!['this','all','*'].includes(term))results.innerHTML+=item(q,'Browser-ID übernehmen')
+    if(domain==='browser'&&!q)results.insertAdjacentHTML('beforeend','<small>Fehlt ein Gerät? Browser-ID aus Browser Mod eingeben.</small>')
+    if(!results.innerHTML)results.textContent=domain==='browser'?'Browser-ID aus Browser Mod eingeben':'Keine Treffer'
+    if(hits.length>40)results.innerHTML+='<small>Weitere Treffer über die Suche</small>'
+   }
+   box.querySelector('details').ontoggle=()=>{if(box.querySelector('details').open)render()}
+   input.oninput=render
+   input.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()}
+   results.onclick=e=>{const el=e.target.closest('[data-choice]');if(el)add(el.dataset.choice)}
+  }
+  const remove=(id,label)=>`<button type="button" aria-label="${esc(label)} entfernen" data-drop="${esc(id)}">Entfernen</button>`
+  const select=(box,label,domain,value,multi,change)=>{
+   let ids=value.split(',').map(i=>i.trim()).filter(Boolean)
+   const draw=()=>{
+    box.innerHTML=`<strong class="targetLabel">${label}</strong>`+ids.map(i=>`<div class="target">${esc(pretty(i))}${remove(i,pretty(i))}</div>`).join('')+'<div class="select"></div>'
+    const set=next=>{ids=next;change(ids.join(','));draw()}
+    for(const el of box.querySelectorAll('[data-drop]'))el.onclick=()=>set(ids.filter(i=>i!==el.dataset.drop))
+    choose(box.querySelector('.select'),label+(multi?' hinzufügen':' auswählen'),domain,ids,i=>set(multi?[...ids,i]:[i]))
+   }
+   draw()
+  }
+  const values={...c}
+  for(const [key,title,domain,multi] of [
+   ['player','Media Player','media_player',true],['tts','Sprachdienst','tts'],['volume_helper','Lautstärke in %','input_number'],
+   ['priority','Vorrangliste','todo'],['inhibit','Stummschaltung bei Aktivität','',true]
+  ])select(get('out_'+key),title,domain,c[key],multi,v=>values[key]=v)
+  const tabs=c.browser.split(',').map((id,n)=>({id,screen:c.screen.split(',')[n]||'',foreground:c.foreground.split(',')[n]||''})).filter(t=>t.id||t.screen||t.foreground)
+  const drawTabs=()=>{
+   const box=get('tablets')
+   box.innerHTML=tabs.map((t,n)=>`<div class="item"><div class="target"><b>${esc(browsers.get(t.id)||t.id||'Ohne Browser-ID')}</b>${remove(n,'Tablet')}</div><small>${esc(t.id)}</small><div class="screen"></div><div class="foreground"></div></div>`).join('')+'<div class="addTab"></div>'
+   box.querySelectorAll('.item').forEach((el,n)=>{
+    const t=tabs[n]
+    el.querySelector('[data-drop]').onclick=()=>{tabs.splice(n,1);drawTabs()}
+    select(el.querySelector('.screen'),'Bildschirm','switch',t.screen,false,v=>t.screen=v)
+    select(el.querySelector('.foreground'),'Vordergrund','button',t.foreground,false,v=>t.foreground=v)
+   })
+   choose(box.querySelector('.addTab'),'Tablet hinzufügen','browser',tabs.map(t=>t.id),id=>{
+    if(tabs.length===1&&!tabs[0].id)tabs[0].id=id
+    else tabs.push({id,screen:'',foreground:''})
+    drawTabs()
+   })
+  }
+  drawTabs()
+  browseOptions({tablets:true}).then(({devices})=>{
+   if(!form.isConnected)return
+   for(const [id,title] of Object.entries(devices))browsers.set(id,title)
+   if(!get('tablets').querySelector('details[open]'))drawTabs()
+  }).catch(()=>{})
+  this.outputData=()=>({
+   ...Object.fromEntries(['player','tts','volume_helper','priority','inhibit'].map(k=>[k,values[k]])),
+   browser:tabs.map(t=>t.id).join(','),screen:tabs.map(t=>t.screen).join(','),foreground:tabs.map(t=>t.foreground).join(',')
+  })
+  const media=get('media'), chime=form.elements.namedItem('chime')
+  const browse=async(path=[])=>{
+   media.textContent='Medien werden geladen …'
+   try{
+    const result=await browseOptions(path.length?{location:path.at(-1)}:{})
+    const entries=(result.children||[]).filter(x=>x.can_expand||x.can_play&&(x.media_class==='music'||x.media_content_type?.startsWith('audio')))
+    media.innerHTML=(path.length?'<button type="button" data-back>← Zurück</button>':'')+entries.map((x,i)=>`<button type="button" data-media="${i}">${x.can_expand?'▸ ':'♪ '}${esc(x.title)}</button>`).join('')
+    if(!entries.length)media.innerHTML+='<small>Keine Audiodateien gefunden. Alternativ URL eintragen.</small>'
+    media.onclick=e=>{
+     if(e.target.hasAttribute('data-back'))return browse(path.slice(0,-1))
+     const x=entries[e.target.dataset.media]
+     if(!x)return
+     if(x.can_expand)return browse([...path,x.media_content_id])
+     chime.value=x.media_content_id
+     media.textContent=x.title
+    }
+   }catch{media.textContent='Medienbrowser nicht verfügbar. Bitte Medien-URL eintragen.'}
+  }
+  get('browse').onclick=()=>browse()
+  get('preview').onclick=async e=>{
+   if(!form.reportValidity()||!confirm('Jetzt eine echte Testmeldung an die ausgewählten Geräte senden? Auch im Beobachtungsmodus können Ton und Sprache laufende Wiedergaben unterbrechen.'))return
+   const button=e.currentTarget, status=get('previewStatus')
+   button.disabled=true;status.textContent='Test läuft …'
+   try{
+    await this.h.callService('lueftungsmanager','bedienen',{op:'test',data:this.settingsData(form)})
+    status.textContent='Test gesendet. Bitte die Ausgabe an den Geräten prüfen.'
+   }catch(err){status.textContent=err.message||String(err)}
+   finally{button.disabled=false}
+  }
+ }
+ settingsData(form){
+  const x=new FormData(form),data={}
+  for(const [k,v] of Object.entries(this.d.cfg))data[k]=typeof v==='boolean'?x.has(k):typeof v==='number'?Number(x.get(k)):x.get(k)
+  return Object.assign(data,this.outputData())
+ }
  settings(c){
   const field=(k,name,u,hint,min,max)=>`<label>${name} <small>${u} · ${hint}</small><input type="number" step="${['low','high'].includes(k)?'0.1':'1'}" min="${min}" max="${max}" name="${k}" value="${c[k]}" required></label>`
   return `<form class="grid">
@@ -139,9 +248,14 @@ class LMPanel extends HTMLElement {
   <label>Ansagetext<textarea name="message" rows="3" required maxlength="300">${esc(c.message)}</textarea></label><small>Der konfigurierte Sprachdienst erhält den Ansagetext. Bei aktivem Warnton folgt die Ansage nach zwei Sekunden.</small>
   ${field('repeat','Warnwiederholungsintervall','Sekunden','Wartezeit nach jeder Ausgabe.',5,3600)}</section>
   <section><h2>Tablet und Benachrichtigungen</h2>${check('popup','Gemeinsames Tablet-Popup',c.popup)}${check('observe','Beobachtungsmodus',c.observe)}<small>Im Beobachtungsmodus laufen die Timer ohne Ton, Sprache und Popup.</small></section>
-  <section><h2>Ausgabeziele</h2><small>Optional. IDs ohne Zugangsdaten eintragen. Bei einem Wechsel zuerst Beobachtungsmodus speichern.</small>
-  ${Object.entries({browser:"Browser Mod · Browser-ID",player:"Media Player · Entitäts-ID",chime:"Warnton · Medien-URL",tts:"Sprachdienst · tts.*",screen:"Bildschirm · switch.*",foreground:"Vordergrund · button.*",volume_helper:"Lautstärke in % · input_number.*",priority:"Vorrang · todo.*",inhibit:"Bei aktivem Zustand stumm · IDs mit Komma trennen"}).map(([k,label])=>`<label>${label}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}</section>
-  <section><h2>Erweiterte Einstellungen</h2>${field('stable','Temperaturstabilisierung','Sekunden','So lange muss eine Änderung bestehen, bevor die Lüftungsart wechselt.',0,3600)}${field('age','Maximales Messwertalter','Minuten','Ältere Temperaturwerte erlauben nur Stoßlüften.',1,1440)}</section></form>`
+  <section><h2>Erweiterte Einstellungen</h2>${field('stable','Temperaturstabilisierung','Sekunden','So lange muss eine Änderung bestehen, bevor die Lüftungsart wechselt.',0,3600)}${field('age','Maximales Messwertalter','Minuten','Ältere Temperaturwerte erlauben nur Stoßlüften.',1,1440)}
+  <details><summary>Vorrang und Stummschaltung</summary><small>Eine nicht leere Liste oder aktive Sperren verhindern die Ausgabe.</small><div id="out_priority"></div><div id="out_inhibit"></div></details></section>
+  <section class="outputs"><details><summary>Ausgabeziele · Tablets und Media Player</summary>
+  <div class="grid"><div><h3>Tablets</h3><small>Browser Mod auswählen oder die Browser-ID eingeben. Bildschirm und Vordergrund sind optional.</small><div id="tablets"></div></div>
+  <div><h3>Audio</h3><div id="out_player"></div><div id="out_tts"></div><div id="out_volume_helper"></div></div>
+  <div><h3>Warnton</h3><label>Medien-URL oder Medien-ID<input name="chime" value="${esc(c.chime)}"></label><small>Keine Zugangsdaten eintragen.</small>
+  <button type="button" id="browse">Medien durchsuchen</button><div class="results" id="media"></div></div></div>
+  <button type="button" id="preview">Benachrichtigung testen</button><small role="status" id="previewStatus"></small></details></section></form>`
  }
  card(i,r,manage,c){
   const manual=i==='manual'
@@ -217,6 +331,11 @@ class LMPanel extends HTMLElement {
   small{color:var(--secondary-text-color);font-size:14px;font-weight:400;overflow-wrap:anywhere}
   .item{padding:12px;border-radius:14px;margin:6px 0}.item label{display:inline-block;margin:4px}
   .symbol select{font:inherit;padding:10px 14px;min-height:44px;background:var(--card-background-color);color:inherit;border:1px solid var(--edge);border-radius:12px;margin:0 10px 0 6px}
+  .outputs{grid-column:1/-1}.outputs>details>summary{font-size:19px}
+  .outputs .grid{margin:14px 0}.outputs .grid>div{min-width:0}
+  .target{display:flex;align-items:center;justify-content:space-between;gap:6px;overflow-wrap:anywhere}
+  .targetLabel{font-size:16px;margin:12px 0 4px;letter-spacing:normal}
+  #preview{background:var(--accent);color:var(--text-primary-color,white)}
   .results{max-height:300px;overflow:auto}.results button{display:flex;justify-content:space-between;text-align:left;width:98%;overflow-wrap:anywhere}
   @media(max-width:560px){nav button{font-size:13px;padding:8px;margin:0}nav{gap:4px}h2{font-size:18px}.values{font-size:21px}}
   </style><main><nav>${btn('menu','☰')}${btn('home','Übersicht')}${admin?btn('rooms','Räume')+btn('config','Einstellungen'):''}</nav>
@@ -227,7 +346,7 @@ class LMPanel extends HTMLElement {
    this.picker('contact','Fensterkontakte',r.contacts)
    this.picker('temp','Raumtemperatur',r.temp)
    this.picker('humidity','Luftfeuchtigkeit · nur Anzeige',r.humidity)
-  }else if(this.page==='config')this.picker('outside','Außentemperatur',c.outside)
+  }else if(this.page==='config'){this.picker('outside','Außentemperatur',c.outside);this.outputs(c)}
   this.tick()
  }
 }

@@ -2,7 +2,7 @@ import sys, unittest, json
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent/'custom_components'/'lueftungsmanager'))
 from engine import *
-from tablet import cards, Tablet
+from tablet import cards, Tablet, Outputs
 CHIME="https://example.org/chime.wav"
 DEFAULT=dict(DEFAULT,player="media_player.example",browser="example",tts="tts.example",chime=CHIME)
 
@@ -188,6 +188,66 @@ class Audio(unittest.IsolatedAsyncioTestCase):
         t.current=(DEFAULT,{},8)
         await t.sync()
         self.assertIn("close_popup",[n for n,x in calls])
+
+
+    async def test_multiple_outputs(self):
+        import asyncio
+        from types import SimpleNamespace
+        h = self.tablet().hass
+        levels = {f"media_player.p{i}": i/10 for i in range(1,5)}
+        h.states.get = lambda k: SimpleNamespace(state="65", attributes={"volume_level": levels.get(k)})
+        out = Outputs(h)
+        cfg = dict(DEFAULT, observe=False, browser="a,b", player=",".join(levels),
+                   screen="switch.one,switch.two", foreground=",button.two",
+                   volume_helper="input_number.volume", speech=False)
+        async def send(w):
+            out.update(cfg, w, 10)
+            await asyncio.gather(*(x.task for x in out.workers.values() if x.task))
+        warning = {"manual":{"name":"Test"}}
+        await send(warning)
+        await send(warning)
+        def events(name):
+            return [d for n,d in self.calls if n==name]
+        self.assertEqual([x["browser_id"] for x in events("popup")], [["a"],["b"]])
+        self.assertEqual([x["entity_id"] for x in events("press")], ["button.two"])
+        self.assertEqual([x["entity_id"] for x in events("play_media")], list(levels))
+        await send({})
+        self.assertEqual(len(events("close_popup")),2)
+        self.assertEqual({x["entity_id"]:x["volume_level"] for x in events("volume_set")},levels)
+        cfg.update(sound=False,speech=True)
+        await send(warning)
+        self.assertEqual([x["media_player_entity_id"] for x in events("speak")],list(levels))
+        await out.close()
+
+    async def test_preview_isolated(self):
+        import asyncio
+        h = self.tablet().hass
+        out = Outputs(h)
+        cfg = dict(DEFAULT, observe=True, browser="a,b", player="", speech=False)
+        task = asyncio.create_task(out.preview(cfg))
+        await asyncio.sleep(.02)
+        out.cancel_test.set()
+        self.assertFalse(await task)
+        self.assertTrue(cfg["observe"])
+        self.assertEqual([d["tag"] for n,d in self.calls if n=="popup"],["lm-test"]*2)
+        self.assertEqual(sum(n=="close_popup" for n,_ in self.calls),2)
+        self.assertTrue(await out.preview(dict(cfg,browser="")))
+
+    async def test_independent_players(self):
+        import asyncio
+        h = self.tablet().hass
+        async def record(d,n,data,blocking):
+            if data.get("entity_id")=="media_player.offline":
+                raise RuntimeError
+            self.calls.append((n,data))
+        h.services.async_call=record
+        out=Outputs(h)
+        cfg=dict(DEFAULT,observe=False,player="media_player.offline,media_player.ok",speech=False,popup=False)
+        out.update(cfg,{"manual":{"name":"Test"}},10)
+        await asyncio.gather(*(w.task for w in out.workers.values()))
+        self.assertIn("offline",out.error)
+        self.assertEqual(dict(self.calls)["play_media"]["entity_id"],"media_player.ok")
+        await out.close()
 
 if __name__=="__main__":
     unittest.main()

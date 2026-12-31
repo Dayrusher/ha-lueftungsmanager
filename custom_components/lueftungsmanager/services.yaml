@@ -1,3 +1,17 @@
+browse:
+  name: Browse output options
+  description: Return Browser Mod devices or media library items for administrators.
+  fields:
+    location:
+      name: Media folder
+      description: Optional media source URI.
+      selector:
+        text:
+    tablets:
+      name: List tablets
+      description: Show registered Browser Mod devices instead of media.
+      selector:
+        boolean:
 bedienen:
   name: Ventilation control
   description: Start a manual reminder, pause or resume reminders, or act on a room.
@@ -19,6 +33,7 @@ bedienen:
             - delete
             - settings
             - order
+            - test
     id:
       name: Room ID
       description: Room key from the rooms attribute of sensor.lueftungsmanager, or manual.

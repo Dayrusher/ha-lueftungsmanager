@@ -6,6 +6,12 @@ Opening a window or door starts a room-specific check. The German-language sideb
 
 Use **Räume → Räume sortieren** to move rooms with the arrows and save the order across devices. Active warnings take priority in the overview. Room and settings cards share the same height within each row.
 
+## Multiple outputs
+
+In **Einstellungen → Ausgabeziele**, add tablets and media players independently. Each tablet can wake its own screen and bring its app to the foreground. Choose a chime in the media browser or enter a URL. Priority and mute rules are under **Erweiterte Einstellungen**. A percentage helper applies to players reporting volume. Previous levels are restored individually.
+
+**Benachrichtigung testen** sends real notifications using the current selection without saving, even in observation mode. It can interrupt playback. Active alerts and priority rules block the test.
+
 ## Install
 
 1. Back up Home Assistant. For a customized installation read the migration notes below first.

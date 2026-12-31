@@ -1,3 +1,9 @@
+# 0.5.0
+
+Mehrere Tablets und Media Player, Gerätesuche, Medienauswahl und Testbenachrichtigung. Bestehende Einzelziele bleiben erhalten.
+
+Multiple tablets and media players, device search, media browsing and test notifications. Existing single targets are preserved.
+
 # 0.4.0
 
 Raumreihenfolge auf allen Geräten speichern und Karten je Reihe gleich hoch anzeigen. Ausgabeziele bleiben lokal konfigurierbar.
