@@ -1,0 +1,30 @@
+bedienen:
+  name: Ventilation control
+  description: Start a manual reminder, pause or resume reminders, or act on a room.
+  fields:
+    op:
+      name: Action
+      description: Choose the action. Room actions need an ID.
+      required: true
+      selector:
+        select:
+          options:
+            - manual
+            - pause
+            - resume
+            - ack
+            - extend
+            - reset
+            - room
+            - delete
+            - settings
+    id:
+      name: Room ID
+      description: Room key from the rooms attribute of sensor.lueftungsmanager, or manual.
+      selector:
+        text:
+    data:
+      name: Configuration
+      description: Complete room or settings object for administrative actions.
+      selector:
+        object:

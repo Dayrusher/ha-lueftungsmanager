@@ -1,1 +1,33 @@
-{"config":{"step":{"user":{"title":"Lüftungsmanager","description":"Im Beobachtungsmodus starten. Tablet und bisherige Routine bleiben unverändert."}},"abort":{"already_configured":"Bereits eingerichtet."}}}
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Lüftungsmanager",
+        "description": "Im Beobachtungsmodus starten. Tablet und bisherige Routine bleiben unverändert."
+      }
+    },
+    "abort": {
+      "already_configured": "Bereits eingerichtet."
+    }
+  },
+  "services": {
+    "bedienen": {
+      "name": "Lüftung bedienen",
+      "description": "Erinnerungen starten, pausieren oder für einen Raum bearbeiten.",
+      "fields": {
+        "op": {
+          "name": "Aktion",
+          "description": "Gewünschte Aktion auswählen."
+        },
+        "id": {
+          "name": "Raum-ID",
+          "description": "Raumkennung oder manual."
+        },
+        "data": {
+          "name": "Konfiguration",
+          "description": "Vollständige Konfiguration für Verwaltungsaktionen."
+        }
+      }
+    }
+  }
+}

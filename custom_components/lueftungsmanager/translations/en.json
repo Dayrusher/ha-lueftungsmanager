@@ -9,5 +9,25 @@
     "abort": {
       "already_configured": "Already configured."
     }
+  },
+  "services": {
+    "bedienen": {
+      "name": "Ventilation control",
+      "description": "Manage reminders for one room or the entire home.",
+      "fields": {
+        "op": {
+          "name": "Action",
+          "description": "Select an action."
+        },
+        "id": {
+          "name": "Room ID",
+          "description": "Room key or manual."
+        },
+        "data": {
+          "name": "Configuration",
+          "description": "Complete configuration for admin actions."
+        }
+      }
+    }
   }
 }
